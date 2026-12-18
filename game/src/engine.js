@@ -1,543 +1,699 @@
+// Seasonwheel Conservatory — game rules, written as a small pure module.
+//
+// The whole duel lives in one plain object ("state") and every rule is a
+// function that mutates that object and appends human-readable lines to
+// state.log.  Nothing here touches the DOM, timers or the network, so the
+// identical file drives the browser UI and the Node test-suite.
+//
+// Duel sketch:
+//   * Two keepers, three planting lanes each, a shared Season Wheel.
+//   * Sunlight is mana: +1 maximum per own turn (cap 7), refilled each turn.
+//   * Guardians stay planted and fight with Attack/Health; spells resolve
+//     once and go to the discard pile.
+//   * Bloom: a guardian whose season matches the Wheel hits for +1.
+//   * Resonance: the second card of one season in a turn refunds 1 Sunlight.
+//   * The Wheel advances after the rival's turn, so each full round is a
+//     new season.  Empty decks cause escalating fatigue damage.
 'use strict';
-/* Seasonwheel Conservatory — pure game engine.
-   Runs unchanged in Node (tests / simulation) and in the browser (global Seasonwheel). */
-(function (root, factory) {
-  const api = factory();
-  if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  root.Seasonwheel = api;
-})(typeof self !== 'undefined' ? self : this, function () {
 
+const SeasonwheelEngine = (() => {
   const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
   const SEASON_ICON = { Spring: '✿', Summer: '☀', Autumn: '🍂', Winter: '❄' };
-  const LANES = 3;
-  const MAX_MANA = 7;
-  const HAND_LIMIT = 8;
+  const LANE_COUNT = 3;
+  const SUNLIGHT_CAP = 7;
+  const HAND_CAP = 8;
+  const DECK_SIZE = 30;
 
-  // id, name, season, cost, atk, hp, keyword, text  (guardians)
-  const G = [
-    ['seedling-scout','Seedling Scout','Spring',1,2,1,'swift','Swift.'],
-    ['rain-barrel-imp','Rain-Barrel Imp','Spring',1,1,3,'sprout','On play: draw a card.'],
-    ['pollen-duelist','Pollen Duelist','Spring',2,3,2,'',''],
-    ['mossback-tortoise','Mossback Tortoise','Spring',2,1,5,'guard','Guard.'],
-    ['tulip-lancer','Tulip Lancer','Spring',3,4,3,'swift','Swift.'],
-    ['greenhouse-warden','Greenhouse Warden','Spring',4,3,6,'guard','Guard.'],
-    ['first-bloom-keeper','First-Bloom Keeper','Spring',5,5,6,'mend','On play: heal your hero 3.'],
-    ['sunspite-bee','Sunspite Bee','Summer',1,2,1,'swift','Swift.'],
-    ['kiln-cat','Kiln Cat','Summer',2,3,2,'thorns','Thorns 1.'],
-    ['marigold-brute','Marigold Brute','Summer',3,4,4,'',''],
-    ['drought-prophet','Drought Prophet','Summer',3,2,4,'sprout','On play: draw a card.'],
-    ['heat-haze-rider','Heat-Haze Rider','Summer',4,5,3,'swift','Swift.'],
-    ['solstice-giant','Solstice Giant','Summer',6,7,7,'',''],
-    ['acorn-squire','Acorn Squire','Autumn',1,1,2,'guard','Guard.'],
-    ['cider-witch','Cider Witch','Autumn',2,2,3,'mend','On play: heal your hero 3.'],
-    ['harvest-reaper','Harvest Reaper','Autumn',3,4,3,'venom','Venom: +2 damage to guardians.'],
-    ['pumpkin-sentinel','Pumpkin Sentinel','Autumn',3,2,6,'guard','Guard.'],
-    ['ember-fox','Ember Fox','Autumn',4,5,4,'thorns','Thorns 1.'],
-    ['orchard-titan','Orchard Titan','Autumn',6,6,8,'guard','Guard.'],
-    ['frost-moth','Frost Moth','Winter',1,2,2,'',''],
-    ['icicle-archer','Icicle Archer','Winter',2,3,2,'venom','Venom: +2 damage to guardians.'],
-    ['snowdrift-yak','Snowdrift Yak','Winter',3,3,5,'guard','Guard.'],
-    ['aurora-owl','Aurora Owl','Winter',4,4,4,'sprout','On play: draw a card.'],
-    ['glacier-knight','Glacier Knight','Winter',5,5,6,'guard','Guard.'],
-    ['long-night-queen','Long-Night Queen','Winter',6,6,7,'mend','On play: heal your hero 3.'],
-  ].map(([id,name,season,cost,atk,hp,keyword,text]) =>
-    ({ id, name, season, cost, atk, hp, keyword, text, type:'guardian' }));
+  // ---- card catalogue -----------------------------------------------------
+  // Guardians: [id, name, season, cost, attack, health, keyword, rules text]
+  const GUARDIAN_ROWS = [
+    ['seedling-scout', 'Seedling Scout', 'Spring', 1, 2, 1, 'swift', 'Swift — may attack the turn it is planted.'],
+    ['rain-barrel-imp', 'Rain-Barrel Imp', 'Spring', 1, 1, 3, 'sprout', 'Sprout — draw a card when planted.'],
+    ['pollen-duelist', 'Pollen Duelist', 'Spring', 2, 3, 2, '', ''],
+    ['mossback-tortoise', 'Mossback Tortoise', 'Spring', 2, 1, 5, 'guard', 'Guard — attackers must strike it first.'],
+    ['tulip-lancer', 'Tulip Lancer', 'Spring', 3, 4, 3, 'swift', 'Swift — may attack the turn it is planted.'],
+    ['greenhouse-warden', 'Greenhouse Warden', 'Spring', 4, 3, 6, 'guard', 'Guard — attackers must strike it first.'],
+    ['first-bloom-keeper', 'First-Bloom Keeper', 'Spring', 5, 5, 6, 'mend', 'Mend — restore 3 Life to your keeper when planted.'],
+    ['sunspite-bee', 'Sunspite Bee', 'Summer', 1, 2, 1, 'swift', 'Swift — may attack the turn it is planted.'],
+    ['kiln-cat', 'Kiln Cat', 'Summer', 2, 3, 2, 'thorns', 'Thorns 1 — attackers take 1 extra damage.'],
+    ['marigold-brute', 'Marigold Brute', 'Summer', 3, 4, 4, '', ''],
+    ['drought-prophet', 'Drought Prophet', 'Summer', 3, 2, 4, 'sprout', 'Sprout — draw a card when planted.'],
+    ['heat-haze-rider', 'Heat-Haze Rider', 'Summer', 4, 5, 3, 'swift', 'Swift — may attack the turn it is planted.'],
+    ['solstice-giant', 'Solstice Giant', 'Summer', 6, 7, 7, '', ''],
+    ['acorn-squire', 'Acorn Squire', 'Autumn', 1, 1, 2, 'guard', 'Guard — attackers must strike it first.'],
+    ['cider-witch', 'Cider Witch', 'Autumn', 2, 2, 3, 'mend', 'Mend — restore 3 Life to your keeper when planted.'],
+    ['harvest-reaper', 'Harvest Reaper', 'Autumn', 3, 4, 3, 'venom', 'Venom — +2 damage against guardians.'],
+    ['pumpkin-sentinel', 'Pumpkin Sentinel', 'Autumn', 3, 2, 6, 'guard', 'Guard — attackers must strike it first.'],
+    ['ember-fox', 'Ember Fox', 'Autumn', 4, 5, 4, 'thorns', 'Thorns 1 — attackers take 1 extra damage.'],
+    ['orchard-titan', 'Orchard Titan', 'Autumn', 6, 6, 8, 'guard', 'Guard — attackers must strike it first.'],
+    ['frost-moth', 'Frost Moth', 'Winter', 1, 2, 2, '', ''],
+    ['icicle-archer', 'Icicle Archer', 'Winter', 2, 3, 2, 'venom', 'Venom — +2 damage against guardians.'],
+    ['snowdrift-yak', 'Snowdrift Yak', 'Winter', 3, 3, 5, 'guard', 'Guard — attackers must strike it first.'],
+    ['aurora-owl', 'Aurora Owl', 'Winter', 4, 4, 4, 'sprout', 'Sprout — draw a card when planted.'],
+    ['glacier-knight', 'Glacier Knight', 'Winter', 5, 5, 6, 'guard', 'Guard — attackers must strike it first.'],
+    ['long-night-queen', 'Long-Night Queen', 'Winter', 6, 6, 7, 'mend', 'Mend — restore 3 Life to your keeper when planted.'],
+  ];
+  // Spells: [id, name, season, cost, effect, amount, rules text]
+  const SPELL_ROWS = [
+    ['spring-rain', 'Spring Rain', 'Spring', 2, 'healAll', 2, 'Restore 2 Life to your keeper and each of your guardians.'],
+    ['new-shoots', 'New Shoots', 'Spring', 1, 'draw', 2, 'Draw 2 cards.'],
+    ['photosynthesis', 'Photosynthesis', 'Spring', 2, 'buff', 2, 'One of your guardians grows by +2/+2.'],
+    ['sunbeam', 'Sunbeam', 'Summer', 2, 'damage', 3, 'Deal 3 damage to any target.'],
+    ['heatwave', 'Heatwave', 'Summer', 4, 'damageAllEnemy', 2, 'Deal 2 damage to every rival guardian.'],
+    ['second-sun', 'Second Sun', 'Summer', 1, 'mana', 2, 'Gain 2 Sunlight this turn.'],
+    ['falling-leaves', 'Falling Leaves', 'Autumn', 2, 'damage', 2, 'Deal 2 damage to any target, then draw a card.'],
+    ['harvest-feast', 'Harvest Feast', 'Autumn', 3, 'healHeroDraw', 4, 'Restore 4 Life to your keeper, then draw a card.'],
+    ['compost', 'Compost', 'Autumn', 1, 'buff', 1, 'One of your guardians grows by +1/+3.'],
+    ['frostbite', 'Frostbite', 'Winter', 2, 'stun', 2, 'Deal 2 damage to a guardian and Stun it.'],
+    ['deep-sleep', 'Deep Sleep', 'Winter', 3, 'stunAll', 0, 'Stun every rival guardian.'],
+    ['turn-the-wheel', 'Turn the Wheel', 'Winter', 1, 'season', 1, 'Advance the Season Wheel one step, then draw a card.'],
+  ];
 
-  // id, name, season, cost, effect, amount, text  (spells)
-  const S = [
-    ['spring-rain','Spring Rain','Spring',2,'healAll',2,'Heal your hero and guardians 2.'],
-    ['new-shoots','New Shoots','Spring',1,'draw',2,'Draw 2 cards.'],
-    ['photosynthesis','Photosynthesis','Spring',2,'buff',2,'Give a guardian +2/+2.'],
-    ['sunbeam','Sunbeam','Summer',2,'damage',3,'Deal 3 damage to any target.'],
-    ['heatwave','Heatwave','Summer',4,'damageAllEnemy',2,'Deal 2 damage to all enemy guardians.'],
-    ['second-sun','Second Sun','Summer',1,'mana',2,'Gain 2 Sunlight this turn.'],
-    ['falling-leaves','Falling Leaves','Autumn',2,'damage',2,'Deal 2 damage to any target. Draw a card.'],
-    ['harvest-feast','Harvest Feast','Autumn',3,'healHeroDraw',4,'Heal your hero 4. Draw a card.'],
-    ['compost','Compost','Autumn',1,'buff',1,'Give a guardian +1/+3.'],
-    ['frostbite','Frostbite','Winter',2,'stun',2,'Deal 2 damage to a guardian and Stun it.'],
-    ['deep-sleep','Deep Sleep','Winter',3,'stunAll',0,'Stun all enemy guardians.'],
-    ['turn-the-wheel','Turn the Wheel','Winter',1,'season',1,'Advance the Season Wheel. Draw a card.'],
-  ].map(([id,name,season,cost,effect,amount,text]) =>
-    ({ id, name, season, cost, effect, amount, text, type:'spell', atk:0, hp:0, keyword:'' }));
-
-  const CARD_POOL = [...G, ...S];
+  const CARD_POOL = [
+    ...GUARDIAN_ROWS.map(([id, name, seasonName, cost, atk, hp, keyword, text]) =>
+      ({ id, name, season: seasonName, cost, atk, hp, keyword, text, type: 'guardian' })),
+    ...SPELL_ROWS.map(([id, name, seasonName, cost, effect, amount, text]) =>
+      ({ id, name, season: seasonName, cost, effect, amount, text, type: 'spell', atk: 0, hp: 0, keyword: '' })),
+  ];
+  const CARD_BY_ID = new Map(CARD_POOL.map((card) => [card.id, card]));
 
   const RIVALS = [
-    { id:'fern', name:'Fern, the Apprentice', title:'Keeper of the First Glasshouse',
-      life:18, favoured:'Spring', quote:'Mind the seedlings. They bite back, politely.',
-      ability:'Starts with an Acorn Squire already planted.' },
-    { id:'solace', name:'Solace of the Long Noon', title:'Keeper of the Sun Court',
-      life:21, favoured:'Summer', quote:'No shade here. Bring your own.',
-      ability:'Gains +1 Sunlight on her first two turns.' },
-    { id:'vesper', name:'Vesper, the Frost Curator', title:'Keeper of the Winter Wing',
-      life:22, favoured:'Winter', quote:'Everything in my wing is preserved. Including defeats.',
-      ability:'The Wheel starts on Winter, and her deck is Winter-heavy.' },
+    {
+      id: 'fern', name: 'Fern, the Apprentice', title: 'Keeper of the First Glasshouse',
+      life: 18, favoured: 'Spring',
+      quote: 'Mind the seedlings. They bite back, politely.',
+      ability: 'Fern begins with an Acorn Squire already planted.',
+    },
+    {
+      id: 'solace', name: 'Solace of the Long Noon', title: 'Keeper of the Sun Court',
+      life: 21, favoured: 'Summer',
+      quote: 'No shade here. Bring your own.',
+      ability: 'Solace gains +1 Sunlight on her first two turns.',
+    },
+    {
+      id: 'vesper', name: 'Vesper, the Frost Curator', title: 'Keeper of the Winter Wing',
+      life: 22, favoured: 'Winter',
+      quote: 'Everything in my wing is preserved. Including defeats.',
+      ability: 'The Wheel starts on Winter and Vesper\'s deck leans Winter.',
+    },
   ];
 
   const BOONS = [
-    { id:'deep-roots', name:'Deep Roots', text:'+5 maximum Life, and heal 5.' },
-    { id:'early-sun', name:'Early Sun', text:'Start each duel with +1 Sunlight.' },
-    { id:'seed-vault', name:'Seed Vault', text:'Add a Solstice Giant and a Long-Night Queen to your deck.' },
-    { id:'wide-glass', name:'Wide Glass', text:'Draw an extra card at the start of each duel.' },
-    { id:'rich-soil', name:'Rich Soil', text:'Your guardians have +1 Health.' },
+    { id: 'deep-roots', name: 'Deep Roots', text: '+5 maximum Life in every later duel.' },
+    { id: 'early-sun', name: 'Early Sun', text: 'Begin each duel with 1 extra Sunlight.' },
+    { id: 'seed-vault', name: 'Seed Vault', text: 'Your deck gains a Solstice Giant and a Long-Night Queen.' },
+    { id: 'wide-glass', name: 'Wide Glass', text: 'Draw one extra card at the start of each duel.' },
+    { id: 'rich-soil', name: 'Rich Soil', text: 'Every guardian in your deck has +1 Health.' },
   ];
 
-  // --- deterministic RNG (mulberry32) ---
-  function hashSeed(str) {
-    let h = 2166136261;
-    for (let i = 0; i < String(str).length; i++) { h ^= String(str).charCodeAt(i); h = Math.imul(h, 16777619); }
-    return h >>> 0;
+  // ---- deterministic randomness ------------------------------------------
+  // A seed string is hashed (FNV-1a) and fed to mulberry32, so a duel is
+  // fully reproducible from its seed — handy for the seed box on the title
+  // screen and for balance simulations.
+  function hashSeed(text) {
+    let hash = 0x811c9dc5;
+    const str = String(text);
+    for (let i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return hash >>> 0;
   }
-  function rng(seedNum) {
-    let a = seedNum >>> 0;
-    return function () {
-      a |= 0; a = (a + 0x6D2B79F5) | 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+
+  function makeRandom(seedNumber) {
+    let state = seedNumber >>> 0;
+    return function nextRandom() {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  function shuffle(arr, rand) {
-    const a = arr.slice();
-    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-    return a;
+
+  function shuffled(items, random) {
+    const copy = items.slice();
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+    }
+    return copy;
   }
 
-  let uidCounter = 1;
-  function instantiate(card) { return { ...card, uid: uidCounter++, curHp: card.hp, exhausted: false, stunned: false, bonusAtk: 0, bonusHp: 0 }; }
+  // ---- deck building -------------------------------------------------------
+  let nextUid = 1;
+  function freshCopy(template) {
+    const card = { ...template };
+    card.uid = nextUid; nextUid += 1;
+    card.curHp = card.hp;
+    card.bonusAtk = 0;
+    card.bonusHp = 0;
+    card.exhausted = false;
+    card.stunned = false;
+    return card;
+  }
 
-  function buildDeck(rand, favoured, extraIds) {
-    // 30 cards: weighted toward the favoured season, curve-aware, max 2 copies.
-    const picks = [];
-    const counts = {};
-    const weighted = [];
-    for (const c of CARD_POOL) {
-      const w = c.season === favoured ? 3 : 1;
-      for (let i = 0; i < w; i++) weighted.push(c);
+  // Thirty cards, at most two copies of anything, weighted toward the
+  // keeper's favoured season and with a sane cost curve (few 5+ cards).
+  function buildDeck(random, favouredSeason, extraIds) {
+    const weightedPool = [];
+    for (const card of CARD_POOL) {
+      const copies = card.season === favouredSeason ? 3 : 1;
+      for (let i = 0; i < copies; i += 1) weightedPool.push(card);
     }
-    let guard = 0;
-    while (picks.length < 30 && guard++ < 5000) {
-      const c = weighted[Math.floor(rand() * weighted.length)];
-      if ((counts[c.id] || 0) >= 2) continue;
-      // keep the curve playable: at most 6 cards costing 5+
-      if (c.cost >= 5 && picks.filter(p => p.cost >= 5).length >= 6) continue;
-      counts[c.id] = (counts[c.id] || 0) + 1;
-      picks.push(instantiate(c));
+    const deck = [];
+    const copyCount = new Map();
+    let heavyCards = 0;
+    let attempts = 0;
+    while (deck.length < DECK_SIZE && attempts < 8000) {
+      attempts += 1;
+      const pick = weightedPool[Math.floor(random() * weightedPool.length)];
+      if ((copyCount.get(pick.id) || 0) >= 2) continue;
+      if (pick.cost >= 5 && heavyCards >= 6) continue;
+      copyCount.set(pick.id, (copyCount.get(pick.id) || 0) + 1);
+      if (pick.cost >= 5) heavyCards += 1;
+      deck.push(freshCopy(pick));
     }
     for (const id of extraIds || []) {
-      const c = CARD_POOL.find(x => x.id === id);
-      if (c) picks.push(instantiate(c));
+      const template = CARD_BY_ID.get(id);
+      if (template) deck.push(freshCopy(template));
     }
-    return shuffle(picks, rand);
+    return shuffled(deck, random);
   }
 
-  function makeSide(name, life, deck) {
-    return { name, life, maxLife: life, deck, hand: [], discard: [],
-             board: [null, null, null], mana: 0, maxMana: 0, fatigue: 0 };
+  // ---- state helpers -------------------------------------------------------
+  function note(state, line) {
+    state.log.push(line);
+    if (state.log.length > 240) state.log.splice(0, state.log.length - 240);
+  }
+  const keeper = (state, who) => (who === 'player' ? state.player : state.enemy);
+  const opponentOf = (who) => (who === 'player' ? 'enemy' : 'player');
+  const currentSeason = (state) => SEASONS[state.seasonIndex];
+
+  function newKeeper(name, life, deck) {
+    return {
+      name, life, maxLife: life, deck, hand: [], discard: [],
+      board: [null, null, null], mana: 0, maxMana: 0, fatigue: 0,
+    };
   }
 
-  function createGame(opts = {}) {
-    const seed = opts.seed != null ? String(opts.seed) : 'seasonwheel';
-    const rivalIndex = Math.min(Math.max(opts.rivalIndex || 0, 0), RIVALS.length - 1);
-    const difficulty = opts.difficulty || 'standard'; // story | standard | expert
-    const boons = opts.boons || [];
+  function createGame(options) {
+    const opts = options || {};
+    const seed = opts.seed == null ? 'seasonwheel' : String(opts.seed);
+    const rivalIndex = Math.max(0, Math.min(RIVALS.length - 1, opts.rivalIndex || 0));
+    const difficulty = opts.difficulty || 'standard';
+    const boons = (opts.boons || []).slice();
     const rival = RIVALS[rivalIndex];
-    const rand = rng(hashSeed(seed + '|' + rivalIndex + '|' + difficulty));
+    const random = makeRandom(hashSeed(`${seed}|${rivalIndex}|${difficulty}`));
 
-    const extra = boons.includes('seed-vault') ? ['solstice-giant', 'long-night-queen'] : [];
-    const playerDeck = buildDeck(rand, 'Spring', extra);
-    const rivalDeck = buildDeck(rand, rival.favoured, []);
-    if (boons.includes('rich-soil')) for (const c of playerDeck) if (c.type === 'guardian') { c.hp += 1; c.curHp += 1; }
-
-    const lifeBonus = difficulty === 'story' ? -3 : difficulty === 'expert' ? 3 : 0;
-    const player = makeSide('You', 20 + (boons.includes('deep-roots') ? 5 : 0), playerDeck);
-    const enemy = makeSide(rival.name, Math.max(12, rival.life + lifeBonus), rivalDeck);
+    const vaultCards = boons.includes('seed-vault') ? ['solstice-giant', 'long-night-queen'] : [];
+    const playerDeck = buildDeck(random, 'Spring', vaultCards);
+    if (boons.includes('rich-soil')) {
+      for (const card of playerDeck) {
+        if (card.type === 'guardian') { card.hp += 1; card.curHp += 1; }
+      }
+    }
+    const rivalDeck = buildDeck(random, rival.favoured, []);
+    const lifeShift = difficulty === 'story' ? -3 : difficulty === 'expert' ? 3 : 0;
 
     const state = {
-      seed, rivalIndex, difficulty, boons: boons.slice(),
+      seed, rivalIndex, difficulty, boons,
       seasonIndex: rival.id === 'vesper' ? 3 : 0,
       turn: 1, active: 'player', phase: 'play', winner: null,
-      player, enemy, log: [], playedThisTurn: [], score: 0,
+      player: newKeeper('You', 20 + (boons.includes('deep-roots') ? 5 : 0), playerDeck),
+      enemy: newKeeper(rival.name, Math.max(12, rival.life + lifeShift), rivalDeck),
+      log: [], playedThisTurn: [], score: 0,
       stats: { cardsPlayed: 0, damageDealt: 0, guardiansLost: 0 },
     };
+
     drawCards(state, 'player', 5 + (boons.includes('wide-glass') ? 1 : 0));
     drawCards(state, 'enemy', 5);
     if (rival.id === 'fern') {
-      const squire = instantiate(CARD_POOL.find(c => c.id === 'acorn-squire'));
-      squire.exhausted = true;
-      enemy.board[1] = squire;
+      const squire = freshCopy(CARD_BY_ID.get('acorn-squire'));
+      squire.exhausted = true; // planted before the duel; cannot strike yet
+      state.enemy.board[1] = squire;
     }
-    startTurn(state, 'player', true);
-    log(state, `Duel vs ${rival.name}. ${rival.ability}`);
-    log(state, `The Season Wheel rests on ${SEASONS[state.seasonIndex]}: ${SEASONS[state.seasonIndex]} guardians get +1 Attack (Bloom).`);
+    beginTurn(state, 'player', true);
+    note(state, `Duel against ${rival.name}. ${rival.ability}`);
+    note(state, `The Wheel rests on ${currentSeason(state)} — ${currentSeason(state)} guardians Bloom for +1 Attack.`);
     return state;
   }
 
-  function log(state, msg) { state.log.push(msg); if (state.log.length > 200) state.log.shift(); }
-  function sideOf(state, who) { return who === 'player' ? state.player : state.enemy; }
-  function foeOf(who) { return who === 'player' ? 'enemy' : 'player'; }
-  function season(state) { return SEASONS[state.seasonIndex]; }
-
-  function drawCards(state, who, n) {
-    const s = sideOf(state, who);
-    for (let i = 0; i < n; i++) {
-      if (s.deck.length === 0) {
-        s.fatigue += 1; s.life -= s.fatigue;
-        log(state, `${s.name} has no cards left — fatigue ${s.fatigue}.`);
-        checkWinner(state);
+  function drawCards(state, who, count) {
+    const side = keeper(state, who);
+    for (let i = 0; i < count; i += 1) {
+      if (side.deck.length === 0) {
+        side.fatigue += 1;
+        side.life -= side.fatigue;
+        note(state, `${side.name} reaches for a card that is not there — fatigue ${side.fatigue}.`);
+        settleWinner(state);
         continue;
       }
-      const c = s.deck.pop();
-      if (s.hand.length >= HAND_LIMIT) { s.discard.push(c); log(state, `${s.name}'s hand is full; ${c.name} is composted.`); }
-      else s.hand.push(c);
+      const card = side.deck.pop();
+      if (side.hand.length >= HAND_CAP) {
+        side.discard.push(card);
+        note(state, `${side.name}'s hand is full, so ${card.name} is composted.`);
+      } else {
+        side.hand.push(card);
+      }
     }
   }
 
-  function startTurn(state, who, first) {
-    const s = sideOf(state, who);
+  function beginTurn(state, who, isOpeningTurn) {
+    const side = keeper(state, who);
     state.active = who;
     state.playedThisTurn = [];
-    if (!first) drawCards(state, who, 1);
-    s.maxMana = Math.min(MAX_MANA, s.maxMana + 1);
-    s.mana = s.maxMana;
-    if (who === 'player' && state.boons.includes('early-sun') && state.turn === 1) s.mana += 1;
-    if (who === 'enemy' && RIVALS[state.rivalIndex].id === 'solace' && state.turn <= 2) s.mana += 1;
-    for (const g of s.board) {
-      if (!g) continue;
-      if (g.stunned) { g.stunned = false; g.exhausted = true; log(state, `${g.name} is Stunned and cannot attack.`); }
-      else g.exhausted = false;
+    if (!isOpeningTurn) drawCards(state, who, 1);
+    side.maxMana = Math.min(SUNLIGHT_CAP, side.maxMana + 1);
+    side.mana = side.maxMana;
+    if (who === 'player' && state.turn === 1 && state.boons.includes('early-sun')) side.mana += 1;
+    if (who === 'enemy' && RIVALS[state.rivalIndex].id === 'solace' && state.turn <= 2) side.mana += 1;
+    for (const guardian of side.board) {
+      if (!guardian) continue;
+      if (guardian.stunned) {
+        guardian.stunned = false;
+        guardian.exhausted = true;
+        note(state, `${guardian.name} shakes off its Stun but cannot attack this turn.`);
+      } else {
+        guardian.exhausted = false;
+      }
     }
   }
 
-  function effectiveAtk(state, g) {
-    return g.atk + g.bonusAtk + (g.season === season(state) ? 1 : 0);
+  // Attack after buffs and the Bloom bonus for matching the Wheel.
+  function effectiveAtk(state, guardian) {
+    const bloom = guardian.season === currentSeason(state) ? 1 : 0;
+    return guardian.atk + guardian.bonusAtk + bloom;
   }
 
-  function checkWinner(state) {
+  function settleWinner(state) {
     if (state.winner) return state.winner;
-    if (state.enemy.life <= 0 && state.player.life <= 0) state.winner = 'draw';
-    else if (state.enemy.life <= 0) state.winner = 'player';
-    else if (state.player.life <= 0) state.winner = 'enemy';
-    if (state.winner) {
-      state.phase = 'over';
-      state.score = Math.max(0, state.player.life * 10 + state.stats.damageDealt * 2 - state.turn * 3 + (state.winner === 'player' ? 100 : 0));
-      log(state, state.winner === 'player' ? 'Victory! The conservatory blooms for you.'
-        : state.winner === 'draw' ? 'A draw — both keepers fall among the leaves.'
-        : 'Defeat. The glasshouse dims… but seeds remain.');
-    }
+    const playerDown = state.player.life <= 0;
+    const enemyDown = state.enemy.life <= 0;
+    if (!playerDown && !enemyDown) return null;
+    state.winner = playerDown && enemyDown ? 'draw' : enemyDown ? 'player' : 'enemy';
+    state.phase = 'over';
+    state.score = Math.max(0,
+      state.player.life * 10
+      + state.stats.damageDealt * 2
+      - state.turn * 3
+      + (state.winner === 'player' ? 100 : 0));
+    note(state, state.winner === 'player'
+      ? 'Victory — the conservatory blooms for you.'
+      : state.winner === 'draw'
+        ? 'A draw: both keepers fall among the leaves.'
+        : 'Defeat. The glasshouse dims, but seeds remain.');
     return state.winner;
   }
 
-  function cleanupDead(state) {
+  function sweepFallen(state) {
     for (const who of ['player', 'enemy']) {
-      const s = sideOf(state, who);
-      for (let i = 0; i < LANES; i++) {
-        const g = s.board[i];
-        if (g && g.curHp <= 0) {
-          s.board[i] = null; s.discard.push(g);
+      const side = keeper(state, who);
+      side.board.forEach((guardian, lane) => {
+        if (guardian && guardian.curHp <= 0) {
+          side.board[lane] = null;
+          side.discard.push(guardian);
           if (who === 'player') state.stats.guardiansLost += 1;
-          log(state, `${g.name} is composted.`);
+          note(state, `${guardian.name} is composted.`);
         }
-      }
+      });
     }
-    checkWinner(state);
+    settleWinner(state);
   }
 
-  function damageHero(state, who, amount, sourceName) {
-    const s = sideOf(state, who);
-    s.life -= amount;
+  function hurtKeeper(state, who, amount, sourceName) {
+    const side = keeper(state, who);
+    side.life -= amount;
     if (who === 'enemy') state.stats.damageDealt += amount;
-    log(state, `${sourceName} deals ${amount} to ${s.name} (${Math.max(0, s.life)} Life left).`);
-    checkWinner(state);
+    note(state, `${sourceName} deals ${amount} to ${side.name} (${Math.max(0, side.life)} Life left).`);
+    settleWinner(state);
   }
 
-  // target: {kind:'hero'} | {kind:'guardian', lane} | null (untargeted spells)
-  function spellNeedsTarget(card) {
-    return ['damage', 'buff', 'stun'].includes(card.effect);
-  }
+  // ---- playing cards -------------------------------------------------------
+  const TARGETED_EFFECTS = new Set(['damage', 'buff', 'stun']);
+  const spellNeedsTarget = (card) => TARGETED_EFFECTS.has(card.effect);
+
+  function fail(error) { return { ok: false, error }; }
 
   function playCard(state, who, handIndex, lane, target) {
-    if (state.winner) return { ok: false, error: 'The duel is over.' };
-    if (state.active !== who) return { ok: false, error: 'Not your turn.' };
-    const s = sideOf(state, who);
-    const card = s.hand[handIndex];
-    if (!card) return { ok: false, error: 'No such card.' };
-    if (card.cost > s.mana) return { ok: false, error: `Needs ${card.cost} Sunlight; you have ${s.mana}.` };
+    if (state.winner) return fail('The duel is already over.');
+    if (state.active !== who) return fail('It is not your turn.');
+    const side = keeper(state, who);
+    const card = side.hand[handIndex];
+    if (!card) return fail('That card is not in your hand.');
+    if (card.cost > side.mana) return fail(`${card.name} needs ${card.cost} Sunlight; you have ${side.mana}.`);
 
     if (card.type === 'guardian') {
-      if (lane == null || lane < 0 || lane >= LANES) return { ok: false, error: 'Choose a lane to plant this guardian.' };
-      if (s.board[lane]) return { ok: false, error: 'That lane is already planted.' };
+      if (lane == null || lane < 0 || lane >= LANE_COUNT) return fail('Choose a lane to plant in.');
+      if (side.board[lane]) return fail('That lane is already planted.');
     } else if (spellNeedsTarget(card)) {
-      if (!target) return { ok: false, error: 'Choose a target.' };
-      if (card.effect === 'buff' && !(target.kind === 'guardian' && target.side === who && s.board[target.lane]))
-        return { ok: false, error: 'Buff one of your own guardians.' };
-      if (card.effect === 'stun' && !(target.kind === 'guardian' && sideOf(state, target.side).board[target.lane]))
-        return { ok: false, error: 'Stun needs a guardian target.' };
-      if (card.effect === 'damage' && target.kind === 'guardian' && !sideOf(state, target.side).board[target.lane])
-        return { ok: false, error: 'No guardian there.' };
+      if (!target) return fail('Choose a target first.');
+      const targetSide = target.side ? keeper(state, target.side) : null;
+      if (card.effect === 'buff'
+        && !(target.kind === 'guardian' && target.side === who && side.board[target.lane])) {
+        return fail('Growth spells only work on your own guardians.');
+      }
+      if (card.effect === 'stun'
+        && !(target.kind === 'guardian' && targetSide && targetSide.board[target.lane])) {
+        return fail('Frostbite needs a guardian to bite.');
+      }
+      if (card.effect === 'damage' && target.kind === 'guardian'
+        && !(targetSide && targetSide.board[target.lane])) {
+        return fail('There is no guardian there.');
+      }
     }
 
-    s.mana -= card.cost;
-    s.hand.splice(handIndex, 1);
+    side.mana -= card.cost;
+    side.hand.splice(handIndex, 1);
     if (who === 'player') state.stats.cardsPlayed += 1;
 
-    // Resonance: second card of the same season this turn refunds 1 Sunlight.
-    const resonance = state.playedThisTurn.includes(card.season);
+    // Resonance rewards planning a same-season pair in one turn.
+    if (state.playedThisTurn.includes(card.season)) {
+      side.mana += 1;
+      note(state, `Resonance — a second ${card.season} card refunds 1 Sunlight.`);
+    }
     state.playedThisTurn.push(card.season);
-    if (resonance) { s.mana += 1; log(state, `Resonance! A second ${card.season} card refunds 1 Sunlight.`); }
 
     if (card.type === 'guardian') {
-      card.exhausted = card.keyword !== 'swift';
       card.curHp = card.hp + card.bonusHp;
-      s.board[lane] = card;
-      log(state, `${s.name} plants ${card.name} (${effectiveAtk(state, card)}/${card.curHp}) in lane ${lane + 1}.`);
+      card.exhausted = card.keyword !== 'swift';
+      side.board[lane] = card;
+      note(state, `${side.name} plants ${card.name} (${effectiveAtk(state, card)}/${card.curHp}) in lane ${lane + 1}.`);
       if (card.keyword === 'sprout') drawCards(state, who, 1);
-      if (card.keyword === 'mend') { s.life = Math.min(s.maxLife, s.life + 3); log(state, `${card.name} mends ${s.name} for 3.`); }
+      if (card.keyword === 'mend') {
+        side.life = Math.min(side.maxLife, side.life + 3);
+        note(state, `${card.name} mends ${side.name} for 3 Life.`);
+      }
     } else {
-      s.discard.push(card);
-      log(state, `${s.name} casts ${card.name}.`);
+      side.discard.push(card);
+      note(state, `${side.name} casts ${card.name}.`);
       resolveSpell(state, who, card, target);
     }
-    cleanupDead(state);
+    sweepFallen(state);
     return { ok: true };
   }
 
   function resolveSpell(state, who, card, target) {
-    const s = sideOf(state, who), foe = sideOf(state, foeOf(who));
+    const side = keeper(state, who);
+    const foeWho = opponentOf(who);
+    const foe = keeper(state, foeWho);
     switch (card.effect) {
       case 'damage': {
-        if (target.kind === 'hero') damageHero(state, target.side, card.amount, card.name);
-        else { const g = sideOf(state, target.side).board[target.lane]; if (g) { g.curHp -= card.amount; log(state, `${card.name} deals ${card.amount} to ${g.name}.`); } }
+        if (target.kind === 'hero') {
+          hurtKeeper(state, target.side, card.amount, card.name);
+        } else {
+          const victim = keeper(state, target.side).board[target.lane];
+          if (victim) {
+            victim.curHp -= card.amount;
+            note(state, `${card.name} deals ${card.amount} to ${victim.name}.`);
+          }
+        }
         if (card.id === 'falling-leaves') drawCards(state, who, 1);
         break;
       }
       case 'damageAllEnemy':
-        for (const g of foe.board) if (g) g.curHp -= card.amount;
-        log(state, `${card.name} scorches every enemy guardian for ${card.amount}.`);
+        for (const guardian of foe.board) if (guardian) guardian.curHp -= card.amount;
+        note(state, `${card.name} scorches every rival guardian for ${card.amount}.`);
         break;
       case 'healAll':
-        s.life = Math.min(s.maxLife, s.life + card.amount);
-        for (const g of s.board) if (g) g.curHp = Math.min(g.hp + g.bonusHp, g.curHp + card.amount);
+        side.life = Math.min(side.maxLife, side.life + card.amount);
+        for (const guardian of side.board) {
+          if (guardian) guardian.curHp = Math.min(guardian.hp + guardian.bonusHp, guardian.curHp + card.amount);
+        }
+        note(state, `${card.name} restores ${card.amount} Life across your side.`);
         break;
       case 'healHeroDraw':
-        s.life = Math.min(s.maxLife, s.life + card.amount); drawCards(state, who, 1);
+        side.life = Math.min(side.maxLife, side.life + card.amount);
+        drawCards(state, who, 1);
         break;
-      case 'draw': drawCards(state, who, card.amount); break;
-      case 'mana': s.mana += card.amount; break;
+      case 'draw':
+        drawCards(state, who, card.amount);
+        break;
+      case 'mana':
+        side.mana += card.amount;
+        note(state, `${card.name} grants ${card.amount} extra Sunlight.`);
+        break;
       case 'buff': {
-        const g = s.board[target.lane];
-        if (g) { g.bonusAtk += card.amount; g.bonusHp += card.id === 'compost' ? 3 : card.amount; g.curHp += card.id === 'compost' ? 3 : card.amount;
-                 log(state, `${g.name} grows to ${effectiveAtk(state, g)}/${g.curHp}.`); }
+        const guardian = side.board[target.lane];
+        if (guardian) {
+          const healthGain = card.id === 'compost' ? 3 : card.amount;
+          guardian.bonusAtk += card.amount;
+          guardian.bonusHp += healthGain;
+          guardian.curHp += healthGain;
+          note(state, `${guardian.name} grows to ${effectiveAtk(state, guardian)}/${guardian.curHp}.`);
+        }
         break;
       }
       case 'stun': {
-        const g = sideOf(state, target.side).board[target.lane];
-        if (g) { g.curHp -= card.amount; g.stunned = true; log(state, `${g.name} is frostbitten and Stunned.`); }
+        const victim = keeper(state, target.side).board[target.lane];
+        if (victim) {
+          victim.curHp -= card.amount;
+          victim.stunned = true;
+          note(state, `${victim.name} is frostbitten and Stunned.`);
+        }
         break;
       }
       case 'stunAll':
-        for (const g of foe.board) if (g) g.stunned = true;
-        log(state, 'Deep Sleep stills every enemy guardian.');
+        for (const guardian of foe.board) if (guardian) guardian.stunned = true;
+        note(state, 'Deep Sleep stills every rival guardian.');
         break;
       case 'season':
-        state.seasonIndex = (state.seasonIndex + 1) % 4;
-        log(state, `The Season Wheel turns to ${season(state)}.`);
+        state.seasonIndex = (state.seasonIndex + 1) % SEASONS.length;
+        note(state, `The Season Wheel turns to ${currentSeason(state)}.`);
         drawCards(state, who, 1);
+        break;
+      default:
         break;
     }
   }
 
-  function legalAttackTargets(state, who, lane) {
-    const foe = sideOf(state, foeOf(who));
-    const guards = [];
-    foe.board.forEach((g, i) => { if (g && g.keyword === 'guard') guards.push(i); });
-    if (guards.length) return guards.map(i => ({ kind: 'guardian', lane: i }));
+  // ---- combat --------------------------------------------------------------
+  // Guard guardians soak every attack: while one stands, nothing else —
+  // neither the keeper nor other guardians — may be targeted.
+  function legalAttackTargets(state, who) {
+    const foe = keeper(state, opponentOf(who));
+    const guardLanes = [];
+    foe.board.forEach((guardian, lane) => {
+      if (guardian && guardian.keyword === 'guard') guardLanes.push(lane);
+    });
+    if (guardLanes.length > 0) return guardLanes.map((lane) => ({ kind: 'guardian', lane }));
     const targets = [];
-    foe.board.forEach((g, i) => { if (g) targets.push({ kind: 'guardian', lane: i }); });
+    foe.board.forEach((guardian, lane) => {
+      if (guardian) targets.push({ kind: 'guardian', lane });
+    });
     targets.push({ kind: 'hero' });
     return targets;
   }
 
   function attack(state, who, lane, target) {
-    if (state.winner) return { ok: false, error: 'The duel is over.' };
-    if (state.active !== who) return { ok: false, error: 'Not your turn.' };
-    const s = sideOf(state, who), foeWho = foeOf(who), foe = sideOf(state, foeWho);
-    const g = s.board[lane];
-    if (!g) return { ok: false, error: 'No guardian in that lane.' };
-    if (g.exhausted) return { ok: false, error: `${g.name} is exhausted this turn.` };
-    const legal = legalAttackTargets(state, who, lane);
-    const isLegal = legal.some(t => t.kind === target.kind && (t.kind === 'hero' || t.lane === target.lane));
-    if (!isLegal) return { ok: false, error: 'A Guard must be attacked first.' };
+    if (state.winner) return fail('The duel is already over.');
+    if (state.active !== who) return fail('It is not your turn.');
+    const side = keeper(state, who);
+    const foeWho = opponentOf(who);
+    const foe = keeper(state, foeWho);
+    const attacker = side.board[lane];
+    if (!attacker) return fail('No guardian stands in that lane.');
+    if (attacker.exhausted) return fail(`${attacker.name} has already acted this turn.`);
+    const legal = legalAttackTargets(state, who);
+    const allowed = legal.some((option) => option.kind === target.kind
+      && (option.kind === 'hero' || option.lane === target.lane));
+    if (!allowed) return fail('A Guard guardian must be attacked first.');
 
-    g.exhausted = true;
-    const atk = effectiveAtk(state, g);
+    attacker.exhausted = true;
     if (target.kind === 'hero') {
-      damageHero(state, foeWho, atk, g.name);
+      hurtKeeper(state, foeWho, effectiveAtk(state, attacker), attacker.name);
     } else {
-      const d = foe.board[target.lane];
-      const dmg = atk + (g.keyword === 'venom' ? 2 : 0);
-      d.curHp -= dmg;
-      log(state, `${g.name} strikes ${d.name} for ${dmg}${g.keyword === 'venom' ? ' (Venom)' : ''}.`);
-      // defender strikes back
-      const back = effectiveAtk(state, d);
-      g.curHp -= back;
-      log(state, `${d.name} strikes back for ${back}.`);
-      if (d.keyword === 'thorns') { g.curHp -= 1; log(state, `Thorns prick ${g.name} for 1.`); }
-      if (g.keyword === 'thorns' && d.curHp > 0) { d.curHp -= 1; }
+      const defender = foe.board[target.lane];
+      const venomBonus = attacker.keyword === 'venom' ? 2 : 0;
+      const dealt = effectiveAtk(state, attacker) + venomBonus;
+      defender.curHp -= dealt;
+      note(state, `${attacker.name} strikes ${defender.name} for ${dealt}${venomBonus ? ' (Venom)' : ''}.`);
+      const struckBack = effectiveAtk(state, defender);
+      attacker.curHp -= struckBack;
+      note(state, `${defender.name} strikes back for ${struckBack}.`);
+      if (defender.keyword === 'thorns') {
+        attacker.curHp -= 1;
+        note(state, `Thorns prick ${attacker.name} for 1.`);
+      }
+      if (attacker.keyword === 'thorns' && defender.curHp > 0) defender.curHp -= 1;
     }
-    cleanupDead(state);
+    sweepFallen(state);
     return { ok: true };
   }
 
   function endTurn(state, who) {
-    if (state.winner) return { ok: false, error: 'The duel is over.' };
-    if (state.active !== who) return { ok: false, error: 'Not your turn.' };
-    if (who === 'enemy') {
-      state.turn += 1;
-      state.seasonIndex = (state.seasonIndex + 1) % 4;
-      log(state, `— Turn ${state.turn}. The Season Wheel turns to ${season(state)} ${SEASON_ICON[season(state)]} —`);
-      startTurn(state, 'player', false);
+    if (state.winner) return fail('The duel is already over.');
+    if (state.active !== who) return fail('It is not your turn.');
+    if (who === 'player') {
+      beginTurn(state, 'enemy', false);
     } else {
-      startTurn(state, 'enemy', false);
+      state.turn += 1;
+      state.seasonIndex = (state.seasonIndex + 1) % SEASONS.length;
+      note(state, `— Turn ${state.turn}: the Wheel turns to ${currentSeason(state)} ${SEASON_ICON[currentSeason(state)]} —`);
+      beginTurn(state, 'player', false);
     }
-    checkWinner(state);
+    settleWinner(state);
     return { ok: true };
   }
 
-  // --- AI: heuristic, difficulty-scaled ---
-  function aiTakeTurn(state, who, rand) {
-    rand = rand || rng(hashSeed(state.seed + '|ai|' + state.turn + '|' + who));
-    const s = sideOf(state, who), foeWho = foeOf(who), foe = sideOf(state, foeWho);
-    const difficulty = state.difficulty;
-    const actions = [];
-    let safety = 0;
+  // ---- rival AI --------------------------------------------------------------
+  // Greedy heuristic: play the best-value affordable cards (spells get simple
+  // target sense), then attack — preferring favourable kills, taking lethal
+  // on Expert, and dithering a little on Story so new players can learn.
+  function cardValue(state, card) {
+    if (card.type === 'guardian') {
+      return card.atk + card.hp + (card.season === currentSeason(state) ? 1 : 0) + (card.keyword ? 1 : 0);
+    }
+    return card.cost * 2 + 1;
+  }
 
-    // 1) Play cards greedily (best value first; story mode sometimes passes).
-    while (!state.winner && safety++ < 20) {
-      const playable = s.hand.map((c, i) => ({ c, i })).filter(({ c }) => c.cost <= s.mana);
-      if (!playable.length) break;
-      if (difficulty === 'story' && rand() < 0.25) break;
-      playable.sort((a, b) => cardValue(state, b.c) - cardValue(state, a.c));
-      const { c, i } = playable[0];
-      let lane = null, target = null;
-      if (c.type === 'guardian') {
-        lane = s.board.findIndex(x => !x);
-        if (lane === -1) {
-          // board full: try a spell instead
-          const spell = playable.find(({ c: x }) => x.type === 'spell');
-          if (!spell) break;
-          if (!tryPlaySpell(state, who, spell.i, rand)) break;
-          actions.push('spell:' + spell.c.name);
-          continue;
-        }
-      } else {
-        if (!tryPlaySpell(state, who, i, rand)) {
-          // unplayable spell right now (e.g. buff with empty board): mark by breaking if nothing else
-          const other = playable.find(({ c: x, i: j }) => j !== i && x.type === 'guardian' && s.board.some(b => !b));
-          if (!other) break;
-          lane = s.board.findIndex(x => !x);
-          const r = playCard(state, who, other.i, lane, null);
-          if (!r.ok) break;
-          actions.push('play:' + other.c.name);
-          continue;
-        }
-        actions.push('spell:' + c.name);
-        continue;
+  function aiSpellTarget(state, who, card) {
+    const side = keeper(state, who);
+    const foeWho = opponentOf(who);
+    const foe = keeper(state, foeWho);
+    if (card.effect === 'damage') {
+      const finishable = foe.board.findIndex((g) => g && g.curHp <= card.amount);
+      if (finishable >= 0) return { kind: 'guardian', side: foeWho, lane: finishable };
+      if (foe.life <= card.amount) return { kind: 'hero', side: foeWho };
+      if (state.difficulty === 'expert') {
+        const anyLane = foe.board.findIndex(Boolean);
+        if (anyLane >= 0) return { kind: 'guardian', side: foeWho, lane: anyLane };
       }
-      const r = playCard(state, who, i, lane, target);
-      if (!r.ok) break;
-      actions.push('play:' + c.name);
+      return { kind: 'hero', side: foeWho };
+    }
+    if (card.effect === 'buff') {
+      const lane = side.board.findIndex(Boolean);
+      return lane >= 0 ? { kind: 'guardian', side: who, lane } : null;
+    }
+    if (card.effect === 'stun') {
+      const lane = foe.board.findIndex(Boolean);
+      return lane >= 0 ? { kind: 'guardian', side: foeWho, lane } : null;
+    }
+    if (card.effect === 'damageAllEnemy' || card.effect === 'stunAll') {
+      return foe.board.some(Boolean) ? {} : null; // untargeted, but pointless on an empty board
+    }
+    if (card.effect === 'healAll' && side.life > side.maxLife - 3) return null;
+    return {};
+  }
+
+  function aiTakeTurn(state, who, random) {
+    const rand = random || makeRandom(hashSeed(`${state.seed}|ai|${state.turn}|${who}`));
+    const side = keeper(state, who);
+    const foe = keeper(state, opponentOf(who));
+    const actions = [];
+
+    // Playing phase: keep spending Sunlight while something useful is held.
+    let guardRail = 0;
+    while (!state.winner && guardRail < 24) {
+      guardRail += 1;
+      const affordable = side.hand
+        .map((card, index) => ({ card, index }))
+        .filter(({ card }) => card.cost <= side.mana)
+        .sort((a, b) => cardValue(state, b.card) - cardValue(state, a.card));
+      if (affordable.length === 0) break;
+      if (state.difficulty === 'story' && rand() < 0.25) break;
+
+      let acted = false;
+      for (const { card, index } of affordable) {
+        if (card.type === 'guardian') {
+          const lane = side.board.findIndex((slot) => !slot);
+          if (lane === -1) continue;
+          if (playCard(state, who, index, lane, null).ok) {
+            actions.push(`play:${card.name}`);
+            acted = true;
+          }
+        } else {
+          const target = aiSpellTarget(state, who, card);
+          if (target === null) continue;
+          if (playCard(state, who, index, null, spellNeedsTarget(card) ? target : null).ok) {
+            actions.push(`spell:${card.name}`);
+            acted = true;
+          }
+        }
+        if (acted) break;
+      }
+      if (!acted) break;
     }
 
-    // 2) Attack with every ready guardian.
-    for (let lane = 0; lane < LANES && !state.winner; lane++) {
-      const g = s.board[lane];
-      if (!g || g.exhausted) continue;
-      const targets = legalAttackTargets(state, who, lane);
-      let chosen = targets[targets.length - 1];
-      const atk = effectiveAtk(state, g) + (g.keyword === 'venom' ? 2 : 0);
-      const killable = targets.filter(t => t.kind === 'guardian' && foe.board[t.lane].curHp <= atk);
-      if (difficulty !== 'story' && killable.length) {
-        // trade up: kill the biggest threat we can finish, prefer surviving
-        killable.sort((a, b) => effectiveAtk(state, foe.board[b.lane]) - effectiveAtk(state, foe.board[a.lane]));
-        chosen = killable[0];
-      } else if (difficulty === 'expert' && targets.some(t => t.kind === 'hero') && foe.life <= atk) {
-        chosen = { kind: 'hero' }; // lethal
-      } else if (difficulty === 'story' && targets.length > 1 && rand() < 0.5) {
+    // Attack phase.
+    for (let lane = 0; lane < LANE_COUNT && !state.winner; lane += 1) {
+      const guardian = side.board[lane];
+      if (!guardian || guardian.exhausted) continue;
+      const targets = legalAttackTargets(state, who);
+      const power = effectiveAtk(state, guardian) + (guardian.keyword === 'venom' ? 2 : 0);
+      let chosen = targets[targets.length - 1]; // default: face, or last legal
+      const killable = targets.filter(
+        (t) => t.kind === 'guardian' && foe.board[t.lane].curHp <= power,
+      );
+      if (state.difficulty === 'expert'
+        && targets.some((t) => t.kind === 'hero')
+        && foe.life <= effectiveAtk(state, guardian)) {
+        chosen = { kind: 'hero' }; // take the win
+      } else if (state.difficulty !== 'story' && killable.length > 0) {
+        killable.sort((a, b) =>
+          effectiveAtk(state, foe.board[b.lane]) - effectiveAtk(state, foe.board[a.lane]));
+        chosen = killable[0]; // trade up into the scariest guardian we can finish
+      } else if (state.difficulty === 'story' && targets.length > 1 && rand() < 0.5) {
         chosen = targets[Math.floor(rand() * targets.length)];
       }
-      const r = attack(state, who, lane, chosen);
-      if (r.ok) actions.push('attack:' + g.name);
+      if (attack(state, who, lane, chosen).ok) actions.push(`attack:${guardian.name}`);
     }
 
     if (!state.winner) endTurn(state, who);
     return actions;
   }
 
-  function cardValue(state, c) {
-    if (c.type === 'guardian') return c.atk + c.hp + (c.season === season(state) ? 1 : 0) + (c.keyword ? 1 : 0);
-    return c.cost * 2 + 1;
-  }
-
-  function tryPlaySpell(state, who, handIndex, rand) {
-    const s = sideOf(state, who), foeWho = foeOf(who), foe = sideOf(state, foeWho);
-    const c = s.hand[handIndex];
-    if (!c || c.type !== 'spell') return false;
-    let target = null;
-    if (c.effect === 'damage') {
-      const killable = foe.board.map((g, i) => ({ g, i })).filter(({ g }) => g && g.curHp <= c.amount);
-      if (killable.length) target = { kind: 'guardian', side: foeWho, lane: killable[0].i };
-      else if (foe.life <= c.amount) target = { kind: 'hero', side: foeWho };
-      else if (foe.board.some(Boolean) && state.difficulty === 'expert') {
-        const i = foe.board.findIndex(Boolean); target = { kind: 'guardian', side: foeWho, lane: i };
-      } else target = { kind: 'hero', side: foeWho };
-    } else if (c.effect === 'buff') {
-      const i = s.board.findIndex(Boolean);
-      if (i === -1) return false;
-      target = { kind: 'guardian', side: who, lane: i };
-    } else if (c.effect === 'stun') {
-      const i = foe.board.findIndex(Boolean);
-      if (i === -1) return false;
-      target = { kind: 'guardian', side: foeWho, lane: i };
-    } else if (c.effect === 'damageAllEnemy' || c.effect === 'stunAll') {
-      if (!foe.board.some(Boolean)) return false;
-    } else if (c.effect === 'healAll' || c.effect === 'healHeroDraw') {
-      if (s.life > s.maxLife - 3 && c.effect === 'healAll') return false;
-    }
-    return playCard(state, who, handIndex, null, target).ok;
-  }
-
-  // A one-line hint for the human player.
+  // One friendly sentence for the Hint button.
   function hint(state) {
-    if (state.winner) return 'The duel is over — start a new one.';
-    const s = state.player;
-    const ready = s.board.map((g, i) => ({ g, i })).filter(({ g }) => g && !g.exhausted);
-    for (const { g, i } of ready) {
-      const targets = legalAttackTargets(state, 'player', i);
-      if (targets.some(t => t.kind === 'hero') && state.enemy.life <= effectiveAtk(state, g))
-        return `${g.name} can finish the duel — attack the rival directly!`;
+    if (state.winner) return 'The duel is settled — start another from the title screen.';
+    const side = state.player;
+    for (let lane = 0; lane < LANE_COUNT; lane += 1) {
+      const guardian = side.board[lane];
+      if (!guardian || guardian.exhausted) continue;
+      const canReachKeeper = legalAttackTargets(state, 'player').some((t) => t.kind === 'hero');
+      if (canReachKeeper && state.enemy.life <= effectiveAtk(state, guardian)) {
+        return `${guardian.name} can end it now — send it straight at the rival keeper.`;
+      }
     }
-    const playable = s.hand.filter(c => c.cost <= s.mana);
-    const bloom = playable.find(c => c.season === season(state));
-    if (bloom) return `It is ${season(state)}: ${bloom.name} Blooms (+1 Attack / Resonance). Play it.`;
-    if (playable.length) return `You can afford ${playable[0].name}. Plant guardians before attacking.`;
-    if (ready.length) return `${ready[0].g.name} is ready — click it, then choose a target.`;
-    return 'Nothing left to play — end your turn and let the Wheel turn.';
+    const affordable = side.hand.filter((card) => card.cost <= side.mana);
+    const blooming = affordable.find((card) => card.season === currentSeason(state));
+    if (blooming) {
+      return `It is ${currentSeason(state)}: ${blooming.name} Blooms now, and a second ${currentSeason(state)} card would Resonate.`;
+    }
+    if (affordable.length > 0) return `You can afford ${affordable[0].name}. Plant before you attack.`;
+    const ready = side.board.find((g) => g && !g.exhausted);
+    if (ready) return `${ready.name} is ready — select it, then pick a target.`;
+    return 'Nothing more to play. End the turn and let the Wheel move.';
   }
 
-  // Full AI-vs-AI game for balance simulation.
-  function simulate(seed, rivalIndex = 0, difficulty = 'standard', maxTurns = 60) {
-    const state = createGame({ seed, rivalIndex, difficulty });
-    let guard = 0;
-    while (!state.winner && state.turn <= maxTurns && guard++ < 500) {
-      if (state.active === 'player') aiTakeTurn(state, 'player');
-      else aiTakeTurn(state, 'enemy');
+  // Whole AI-vs-AI duel, used for balance checks.
+  function simulate(seed, rivalIndex, difficulty, maxTurns) {
+    const state = createGame({
+      seed, rivalIndex: rivalIndex || 0, difficulty: difficulty || 'standard',
+    });
+    const turnCap = maxTurns || 60;
+    let guardRail = 0;
+    while (!state.winner && state.turn <= turnCap && guardRail < 600) {
+      guardRail += 1;
+      aiTakeTurn(state, state.active);
     }
-    return { winner: state.winner || 'draw', turns: state.turn,
-             playerLife: state.player.life, enemyLife: state.enemy.life };
+    return {
+      winner: state.winner || 'draw',
+      turns: state.turn,
+      playerLife: state.player.life,
+      enemyLife: state.enemy.life,
+    };
   }
 
-  return { SEASONS, SEASON_ICON, LANES, CARD_POOL, RIVALS, BOONS,
-           createGame, playCard, attack, endTurn, aiTakeTurn, hint, simulate,
-           legalAttackTargets, effectiveAtk, season, spellNeedsTarget, hashSeed };
-});
+  return {
+    SEASONS, SEASON_ICON, LANES: LANE_COUNT, CARD_POOL, RIVALS, BOONS,
+    createGame, playCard, attack, endTurn, aiTakeTurn, hint, simulate,
+    legalAttackTargets, effectiveAtk, season: currentSeason, spellNeedsTarget, hashSeed,
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = SeasonwheelEngine;
+}
+if (typeof self !== 'undefined') {
+  self.Seasonwheel = SeasonwheelEngine;
+}
