@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seasonwheel Conservatory — a card duel of four seasons</title>
+<meta name="description" content="An original offline card game: plant guardians, turn the Season Wheel, and out-bloom three rival keepers. 37 cards, 3 rivals, campaign boons, seeded duels.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">✿☀🍂❄</span>
+    <div><h1>Seasonwheel Conservatory</h1><p>A card duel of four seasons</p></div>
+  </div>
+  <div class="top-actions">
+    <button id="btn-how" type="button">How to play</button>
+    <button id="btn-sound" type="button" aria-pressed="true">Sound: on</button>
+    <button id="btn-new" type="button">New duel</button>
+  </div>
+</header>
+
+<main id="app" aria-label="Game board">
+  <section class="rival-bar panel">
+    <div>
+      <div class="rival-name" id="rival-name">—</div>
+      <div class="rival-title" id="rival-title">—</div>
+      <div class="rival-quote" id="rival-quote"></div>
+    </div>
+    <div class="stats">
+      <div class="stat life"><span>Life</span><strong id="enemy-life">–</strong><div class="bar"><i id="enemy-life-bar"></i></div></div>
+      <div class="stat"><span>Sunlight</span><strong id="enemy-mana">–</strong></div>
+      <div class="stat"><span>Deck</span><strong id="enemy-deck">–</strong></div>
+      <div class="stat"><span>Hand</span><strong id="enemy-hand">–</strong></div>
+    </div>
+    <div class="enemy-hand-cards" id="enemy-hand-cards" aria-label="Rival hand (face down)"></div>
+  </section>
+
+  <section class="board panel" aria-label="Battlefield">
+    <div class="lanes" id="enemy-lanes"></div>
+    <div class="wheel-row">
+      <div class="wheel" id="wheel" aria-label="Season Wheel"></div>
+      <div class="turn-box">
+        <div id="turn-label">Turn 1</div>
+        <div id="phase-label">Your turn</div>
+        <div id="seed-label" class="seed"></div>
+      </div>
+      <button id="btn-end" class="primary" type="button">End turn ▸</button>
+    </div>
+    <div class="lanes" id="player-lanes"></div>
+  </section>
+
+  <section class="player-bar panel">
+    <div class="stats">
+      <div class="stat life"><span>Your Life</span><strong id="player-life">–</strong><div class="bar"><i id="player-life-bar"></i></div></div>
+      <div class="stat"><span>Sunlight</span><strong id="player-mana">–</strong><div class="pips" id="mana-pips"></div></div>
+      <div class="stat"><span>Deck</span><strong id="player-deck">–</strong></div>
+      <div class="stat"><span>Score</span><strong id="score">0</strong></div>
+    </div>
+    <div class="player-tools">
+      <button id="btn-hint" type="button">💡 Hint</button>
+      <button id="btn-concede" type="button">Concede</button>
+    </div>
+    <p id="prompt" class="prompt" role="status">Choose a card from your hand.</p>
+  </section>
+
+  <section class="hand panel" aria-label="Your hand">
+    <h2>Your hand <span id="hand-count"></span></h2>
+    <div class="hand-cards" id="hand-cards"></div>
+  </section>
+
+  <aside class="log panel" aria-label="Duel log">
+    <h2>Duel log</h2>
+    <ol id="log" aria-live="polite"></ol>
+  </aside>
+</main>
+
+<div class="overlay" id="overlay-title" role="dialog" aria-modal="true" aria-labelledby="title-h">
+  <div class="sheet">
+    <div class="title-seasons" aria-hidden="true">✿ ☀ 🍂 ❄</div>
+    <h2 id="title-h">Seasonwheel Conservatory</h2>
+    <p class="tagline">Plant guardians. Turn the Season Wheel. Out-bloom three rival keepers.</p>
+    <ul class="features">
+      <li><strong>37 original cards</strong> across Spring, Summer, Autumn and Winter</li>
+      <li><strong>The Wheel turns every round</strong> — in-season guardians Bloom for +1 Attack</li>
+      <li><strong>Resonance:</strong> a second card of the same season refunds 1 Sunlight</li>
+      <li><strong>3-rival campaign</strong> with a choice of boons between duels</li>
+      <li>Seeded duels, three difficulties, full duel log — plays fully offline</li>
+    </ul>
+    <label class="field">Difficulty
+      <select id="sel-difficulty">
+        <option value="story">Story — gentler rivals</option>
+        <option value="standard" selected>Standard</option>
+        <option value="expert">Expert — ruthless trades</option>
+      </select>
+    </label>
+    <label class="field">Seed (optional, for repeatable duels)
+      <input id="inp-seed" type="text" placeholder="e.g. first-bloom" autocomplete="off">
+    </label>
+    <div class="sheet-actions">
+      <button id="btn-campaign" class="primary big" type="button">▶ Start campaign</button>
+      <button id="btn-quick" class="big" type="button">Quick duel</button>
+      <button id="btn-how2" class="big" type="button">How to play</button>
+    </div>
+    <p class="fineprint">No account, no network, no downloads. Keyboard: Tab to a card, Enter to select.</p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="overlay-how" role="dialog" aria-modal="true" aria-labelledby="how-h">
+  <div class="sheet">
+    <h2 id="how-h">How to play</h2>
+    <ol class="rules">
+      <li><strong>Goal:</strong> reduce the rival keeper's Life to 0 before yours falls.</li>
+      <li><strong>Sunlight</strong> is your mana. It grows by 1 each of your turns (max 7) and refills.</li>
+      <li><strong>Plant guardians</strong> in your 3 lanes. Click a card in hand, then a glowing lane. Guardians stay on the board with Attack / Health.</li>
+      <li><strong>Attack:</strong> click a ready (glowing) guardian, then a target. Guardians strike back. If an enemy <em>Guard</em> is planted, you must attack it first. With no Guard in the way you may hit the rival directly.</li>
+      <li><strong>Season Wheel:</strong> it turns after each full round (Spring → Summer → Autumn → Winter). Guardians of the current season <em>Bloom</em>: +1 Attack.</li>
+      <li><strong>Resonance:</strong> the second card you play of the same season in one turn refunds 1 Sunlight — plan pairs!</li>
+      <li><strong>Keywords:</strong> Swift attacks the turn it is planted · Guard must be attacked first · Thorns deals 1 back · Venom +2 vs guardians · Stun skips an attack.</li>
+      <li><strong>Campaign:</strong> beat Fern, Solace and Vesper in order, choosing a boon after each win.</li>
+    </ol>
+    <div class="sheet-actions"><button id="btn-how-close" class="primary big" type="button">Got it — play</button></div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="overlay-end" role="dialog" aria-modal="true" aria-labelledby="end-h">
+  <div class="sheet">
+    <h2 id="end-h">Victory</h2>
+    <p id="end-text" class="tagline"></p>
+    <div id="end-stats" class="end-stats"></div>
+    <div id="boon-choice"></div>
+    <div class="sheet-actions" id="end-actions"></div>
+  </div>
+</div>
+
+<footer>Seasonwheel Conservatory — an original card game. Runs offline from its own files; <code>npm start</code> serves it locally, or just open <code>index.html</code>.</footer>
+<script src="src/engine.js"></script>
+<script src="src/app.js"></script>
+</body>
+</html>
