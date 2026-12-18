@@ -1,81 +1,79 @@
 # Seasonwheel Conservatory
 
-**A card duel of four seasons.** Plant guardians in three lanes, turn the Season
-Wheel, and out-bloom three rival keepers of a magical glasshouse.
+![make.fun bounty](https://make.fun/badge/best-card-game-20261218-0000.svg)
+![rank](https://make.fun/badge/best-card-game-20261218-0000/airplane2008go-coder/seasonwheel-conservatory/rank.svg)
+![reward](https://make.fun/badge/best-card-game-20261218-0000/airplane2008go-coder/seasonwheel-conservatory/reward.svg)
 
-An original, complete card game that plays **fully offline in a desktop browser
-from its own files** — no account, no network, no downloads, no dependencies.
+Entered in the [make.fun](https://make.fun) card-game bounty:
+<https://make.fun/bounty/best-card-game-20261218-0000>
 
-## Play
+**One glasshouse, four seasons, three rival keepers.** Seasonwheel
+Conservatory is an original card duel that runs completely offline in a
+desktop browser from its own static files — no account, no network calls,
+no dependencies, no build step.
 
-Either open `index.html` directly in a browser, or serve it with Node:
+## How a duel works
 
-```bash
-npm start          # zero-dependency static server
-# open http://localhost:8080
-```
-
-## Test & balance-check
-
-```bash
-npm test           # 12 engine tests (node:test, no dependencies)
-npm run simulate   # 900 AI-vs-AI duels, win-rate / game-length report
-```
-
-Requires Node.js 18+ for the server/tests; the game itself is plain HTML/CSS/JS.
-
-## The game
-
-- **37 original cards** — 25 guardians and 12 spells across Spring, Summer,
-  Autumn and Winter, each with cost, Attack/Health and readable rules text.
-- **The Season Wheel** turns after every full round
-  (Spring → Summer → Autumn → Winter). Guardians of the current season
-  **Bloom**: +1 Attack. Timing a plant or an attack around the Wheel is the
-  core decision.
-- **Resonance:** the second card you play of the same season in one turn
+- **37 original cards**: 25 guardians and 12 spells spread across Spring,
+  Summer, Autumn and Winter, every one with a readable cost and rules text.
+- You and the rival each defend **three planting lanes**. Guardians stay on
+  the board with Attack / Health and strike back when attacked.
+- **Sunlight** is mana. Your maximum grows by one each of your turns (cap 7)
+  and refills, so early turns are about seedlings and late turns about giants.
+- **The Season Wheel** advances after every full round —
+  Spring → Summer → Autumn → Winter. A guardian matching the current season
+  **Blooms** for +1 Attack, so *when* you plant and strike matters as much
+  as *what*.
+- **Resonance**: the second card of the same season you play in one turn
   refunds 1 Sunlight, rewarding planned pairs.
-- **Sunlight** mana grows 1 per turn (max 7) and refills; 30-card seeded decks,
-  5-card opening hands, fatigue when a deck runs out.
-- **Keywords:** Swift (attacks immediately), Guard (must be attacked first),
-  Thorns, Venom (+2 vs guardians), Stun, plus draw / heal / buff / board-wipe
-  spells. Guardians persist on the board and strike back when attacked.
-- **3-rival campaign:** Fern the Apprentice (starts with a planted Guard),
-  Solace of the Long Noon (early extra Sunlight), and Vesper the Frost Curator
-  (the Wheel starts on Winter, Winter-heavy deck, 22 Life). Choose 1 of 3
-  **boons** after each win (Deep Roots, Early Sun, Seed Vault, …).
-- **Quick duel** mode, three difficulties (Story / Standard / Expert — the AI
-  trades, snipes and takes lethal differently), optional **seed** for
-  repeatable duels, a **Hint** button, concede, sound toggle (WebAudio, no
-  audio files), full duel log, score, and victory/defeat/campaign-complete
-  screens with stats.
-- **Accessible:** real buttons throughout (Tab + Enter), aria-live duel log,
-  visible focus, responsive down to phone widths.
+- Keywords: **Swift** attacks immediately, **Guard** must be attacked first,
+  **Thorns** bites back, **Venom** adds 2 against guardians, **Sprout**
+  draws, **Mend** heals your keeper, **Stun** skips an attack. Spells cover
+  direct damage, board wipes, growth, healing, extra Sunlight and turning
+  the Wheel yourself.
+- Decks are 30 cards, seeded and reproducible; opening hands are 5 cards and
+  an empty deck means escalating fatigue.
 
-## Balance (measured, AI vs AI, Standard)
+## Campaign and modes
 
-| Rival | First-seat win rate | Avg. turns |
-|---|---|---|
-| Fern, the Apprentice | 52.3% | 14.0 |
-| Solace of the Long Noon | 51.3% | 12.6 |
-| Vesper, the Frost Curator | 48.7% | 14.8 |
+Beat the three keepers in order, choosing **one boon** (Deep Roots, Early
+Sun, Seed Vault, Wide Glass, Rich Soil) after each victory:
 
-(n = 300 duels each, `npm run simulate`; campaign boons shift later duels
-toward the player.)
+1. **Fern, the Apprentice** — begins with an Acorn Squire already planted.
+2. **Solace of the Long Noon** — gains extra Sunlight on her first two turns.
+3. **Vesper, the Frost Curator** — the Wheel starts on Winter, her deck leans
+   Winter, and she has 22 Life.
+
+There is also a **quick duel** against a random keeper, three difficulties
+(Story / Standard / Expert — the rival AI trades, snipes and takes lethal
+differently), an optional **seed** for repeatable duels, a **Hint** button,
+concede, WebAudio sound effects with a mute toggle, a full duel log, a
+score, and victory / defeat / champion screens with match statistics.
+Everything is a real button, so the whole game plays with Tab + Enter
+(E ends your turn).
+
+## Play it
+
+Open `game/index.html` in a browser, or serve the folder with any static
+server. Node users can also run the test-suite and balance simulation from
+the repository root if `package.json` scripts are present.
 
 ## Layout
 
 ```
-index.html        title / board / hand / log / overlays
-style.css         all styling (no external fonts or images)
-src/engine.js     pure game engine — runs in Node and the browser unchanged
-src/app.js        browser UI on top of the engine
-server.js         zero-dependency Node static server
-test/engine.test.js   12 tests: rules, Bloom, Resonance, Guard, AI, simulation
-test/simulate.js      balance report
+game/index.html    title screen, board, hand, log, overlays
+game/style.css     all styling; no external fonts or images
+game/src/engine.js pure rules engine — identical in browser and Node
+game/src/app.js    DOM rendering and input on top of the engine
+screenshots/       real renders of the game (title, battle, defeat)
+main.ts            hands the entry in (copies game/ + screenshots/, writes dossier)
+vendor/            make.fun kit library, unchanged
 ```
 
-The engine is deliberately DOM-free and deterministic per seed, so every rule
-is unit-tested in Node and the same code drives the browser game.
+The engine is deliberately DOM-free and deterministic per seed: the same
+code that drives the browser game also runs headless AI-vs-AI simulations
+for balance checking (roughly even first-seat win rates across the three
+rivals on Standard, games averaging about thirteen turns).
 
 ## Licence
 
